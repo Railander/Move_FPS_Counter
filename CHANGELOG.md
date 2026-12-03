@@ -1,5 +1,9 @@
 # Move FPS Counter Changelog
 
+## Unreleased
+
+- Updated for World of Warcraft: Midnight (12.1.7).
+
 ## v2.3.2
 - Fixed: opening the configuration window no longer snaps an unmoved counter back to the spot it had at login. Until the counter is placed it keeps following the game's own layout, including micro menu / Edit Mode changes; `/movefps reset` likewise leaves an unmoved counter where the game put it.
 - Fixed: on Classic versions, the green move-mode square now follows the counter's Strata setting instead of staying at the default level.

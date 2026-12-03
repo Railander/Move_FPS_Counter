@@ -22,7 +22,7 @@ Any other input does the same.
 ## Compatibility
 
 - World of Warcraft: Forever (1.60.1)
-- World of Warcraft: Midnight (12.1.5)
+- World of Warcraft: Midnight (12.1.7)
 - World of Warcraft: Mists of Pandaria (5.5.4)
 - World of Warcraft: Cataclysm (4.4.2)
 - World of Warcraft: Wrath of the Lich King (3.4.3)
