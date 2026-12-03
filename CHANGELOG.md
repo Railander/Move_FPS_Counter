@@ -1,6 +1,6 @@
 # Move FPS Counter Changelog
 
-## Unreleased
+## v2.3.3
 
 - Updated for World of Warcraft: Midnight (12.1.7).
 
