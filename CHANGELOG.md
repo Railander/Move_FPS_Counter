@@ -1,5 +1,11 @@
 # Move FPS Counter Changelog
 
+## v2.3.4
+
+- Fixed: dragging the counter can no longer push it outside the allowed coordinate range.
+- Fixed: closing the configuration window, clicking outside an input box, or running `/movefps reset` now reliably releases keyboard focus from the X, Y, and size boxes.
+- Fixed: using `/movefps` or `/movefps reset` very early during login now stays synced once saved settings finish loading.
+
 ## v2.3.3
 
 - Updated for World of Warcraft: Midnight (12.1.7).

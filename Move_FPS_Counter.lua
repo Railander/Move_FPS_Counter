@@ -661,11 +661,19 @@ local function MoveFPS_DragUpdate()
 		MoveFPS_EndDrag(); -- db keeps the last good spot
 		return;
 	end
-	db.x = MoveFPS_FiniteOr(MoveFPS_Round2(cx - MoveFPS_grabDX), db.x);
-	db.y = MoveFPS_FiniteOr(MoveFPS_Round2(cy - MoveFPS_grabDY), db.y);
+	db.x = math.max(-MAX_COORD, math.min(MAX_COORD, MoveFPS_FiniteOr(MoveFPS_Round2(cx - MoveFPS_grabDX), db.x)));
+	db.y = math.max(-MAX_COORD, math.min(MAX_COORD, MoveFPS_FiniteOr(MoveFPS_Round2(cy - MoveFPS_grabDY), db.y)));
 	MoveFPS_Place();
 	if RefreshWindow then
 		RefreshWindow(); -- the x/y boxes update live while dragging
+	end
+end
+
+local function MoveFPS_SetShown(region, shown)
+	if shown then
+		region:Show();
+	else
+		region:Hide();
 	end
 end
 
@@ -673,8 +681,8 @@ local function MoveFPS_SetMoveMode(on)
 	if not dragProxy then
 		return;
 	end
-	dragProxy:SetShown(on);
-	dragProxy.square:SetShown(on);
+	MoveFPS_SetShown(dragProxy, on);
+	MoveFPS_SetShown(dragProxy.square, on);
 	if not on then
 		MoveFPS_EndDrag();
 	end
@@ -761,6 +769,18 @@ end
 -- never assigns RefreshWindow (or the OnShow/OnHide scripts), and every
 -- RefreshWindow call site is nil-guarded
 -- ----------------------------------------------------------------------------
+
+local function MoveFPS_ReleaseFocus()
+	if not options then
+		return;
+	end
+	for _, key in ipairs({ "xBox", "yBox", "sizeBox" }) do
+		local box = options[key];
+		if box then
+			box:ClearFocus();
+		end
+	end
+end
 
 local function MoveFPS_PlaceWindow()
 	if options then
@@ -862,13 +882,8 @@ local function MoveFPS_BuildOptionsWindow()
 
 	-- clicking anywhere outside an edit box (on the window or on the world)
 	-- gives keyboard focus back so the game chat works again
-	local function ReleaseFocus()
-		for _, box in ipairs({ options.xBox, options.yBox, options.sizeBox }) do
-			box:ClearFocus();
-		end
-	end
 	options:SetScript("OnMouseDown", function(self, button)
-		ReleaseFocus();
+		MoveFPS_ReleaseFocus();
 		if button == "LeftButton" then
 			self.moving = true;
 			self:StartMoving();
@@ -877,7 +892,7 @@ local function MoveFPS_BuildOptionsWindow()
 	if WorldFrame then
 		WorldFrame:HookScript("OnMouseUp", function()
 			if options:IsShown() then
-				ReleaseFocus();
+				MoveFPS_ReleaseFocus();
 			end
 		end);
 	end
@@ -998,6 +1013,8 @@ local function MoveFPS_BuildOptionsWindow()
 		MoveFPS_RefreshGamePlacement();
 	end);
 	options:SetScript("OnHide", function(self)
+		-- closing with an input box focused must hand the keyboard back
+		MoveFPS_ReleaseFocus();
 		-- hidden mid-move (Escape): finish the move so the spot is saved
 		if self.moving then
 			self:GetScript("OnMouseUp")(self, "LeftButton");
@@ -1325,6 +1342,18 @@ MoveFPS_EventFrame:SetScript("OnEvent", function(self, event, name)
 		self:UnregisterEvent("PLAYER_LOGOUT");
 	elseif event == "ADDON_LOADED" and name == ADDON_NAME then
 		self:UnregisterEvent("ADDON_LOADED");
+		-- a pre-SV slash may have published a fresh table that the client's
+		-- load then replaced: re-point to the live SavedVariables table when
+		-- the identity differs, so settings keep persisting
+		if MoveFPS_stateLoaded and type(_G[ADDON_NAME]) == "table" and _G[ADDON_NAME] ~= db then
+			db = _G[ADDON_NAME];
+			MoveFPS_BackfillLegacy(db);
+			MergeDefaults(db, defaults);
+			MoveFPS_Sanitize(db);
+			if db.strata == nil then
+				db.strata = stockStrataIndex;
+			end
+		end
 		if MoveFPS_LoadState() then
 			MoveFPS_EnsureInit();
 		end
@@ -1344,8 +1373,9 @@ SlashCmdList.MOVEFPS = function(msg)
 	end
 	MoveFPS_EnsureInit();
 	if string.match(string.lower(msg or ""), "^%s*reset%s*$") then
-		-- end any in-flight drag first: its OnUpdate would otherwise rewrite
-		-- the restored defaults from the cursor on its very next frame
+		-- release edit focus and end any in-flight drag first: its OnUpdate
+		-- would otherwise rewrite the restored defaults from the cursor
+		MoveFPS_ReleaseFocus();
 		MoveFPS_EndDrag();
 		MoveFPS_StopGuard();
 		local wasPlaced = db.placed;
@@ -1365,6 +1395,6 @@ SlashCmdList.MOVEFPS = function(msg)
 		MoveFPS_StoreGamePlacement();
 		MoveFPS_PlaceWindow();
 	elseif options then
-		options:SetShown(not options:IsShown());
+		MoveFPS_SetShown(options, not options:IsShown());
 	end
 end
