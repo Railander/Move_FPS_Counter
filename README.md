@@ -17,6 +17,8 @@ Any other input does the same.
 - **Decimals** — choose how many decimal places the framerate shows (0, 1 or 2)
 - **Anchor** — which part of the counter stays put (center, any side or any corner) when its width fluctuates between single-digit and triple-digit FPS
 - **Strata** — how far in front of the rest of the interface the counter is drawn: 2 is the lowest, 9 the highest. It starts at the game's own level.
+- **Color** — tint the FPS text using the color picker swatch or an `RRGGBB` hex code (defaults to stock white `FFFFFF`)
+- **Label** — show or hide the `"FPS:"` prefix before the number
 - **Remember** — remember the counter's shown/hidden state between sessions, so it comes back exactly as you left it when you login/reload
 
 ## Compatibility

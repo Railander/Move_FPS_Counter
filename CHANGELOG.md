@@ -1,5 +1,11 @@
 # Move FPS Counter Changelog
 
+## v2.4.0
+
+- New: **Label** option to hide the `"FPS:"` prefix and show only the FPS number.
+- New: **Color** option to tint the FPS text via the color picker or an `RRGGBB` hex code (for example `FFD100` for gold or `19FF19` for green).
+- Redesigned the configuration window with aligned, dynamically centered rows, auto-sized dropdowns, and info-icon tooltips on every option.
+
 ## v2.3.4
 
 - Fixed: dragging the counter can no longer push it outside the allowed coordinate range.

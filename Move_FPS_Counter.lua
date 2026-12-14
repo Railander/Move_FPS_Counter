@@ -59,12 +59,25 @@ local defaults = {
 	decimals = 1,      -- decimal places shown for the framerate, 0-2
 	remember = true,   -- remember the counter's shown/hidden state
 	toggle = true,     -- the remembered state itself
+	showLabel = true,  -- show the "FPS:" prefix before the number
+	color = "FFFFFF",  -- RRGGBB hex text color (default stock white)
 	win = { x = 0, y = 0 }, -- config window position, relative to screen center
 	-- size is backfilled with the game's own default font size at login
 };
 
 local MIN_SIZE, MAX_SIZE = 1, 64;
 local MAX_COORD = 100000;
+local DEFAULT_COLOR = "FFFFFF";
+
+-- config window geometry: initial control column (the layout pass below
+-- below refines it); label gap; InputBoxTemplate left border cap nudge (~5px);
+-- dropdown arrow-column padding; info-icon size and gap
+local MoveFPS_CONTROL_X = 104;
+local MoveFPS_LABEL_GAP = 12;
+local MoveFPS_BOX_NUDGE = 5;
+local MoveFPS_DROPDOWN_PAD = 40;
+local MoveFPS_ICON_SIZE = 16;
+local MoveFPS_ICON_GAP = 6;
 
 -- All shared state is declared HERE, above every function that reads or
 -- writes it: Lua upvalues bind at closure creation, so a later `local` would
@@ -90,7 +103,9 @@ local MoveFPS_stateLoaded = false;    -- flavor resolved + db backfilled
 local MoveFPS_initDone = false;       -- one-time login restore finished
 local MoveFPS_dragActive = false;     -- a drag gesture is in flight
 local MoveFPS_quietVisibility = false; -- programmatic Show/Hide: don't track as a user toggle
+local MoveFPS_labelHidden = false;    -- true while the "FPS:" label is hidden by db.showLabel
 local MoveFPS_CancelSettle;           -- assigned below: stop the bounded settle re-measure
+local MoveFPS_UpdateDragProxyAnchors; -- assigned below: hug visible counter regions
 
 local function MoveFPS_Round2(v)
 	return math.floor(v * 100 + 0.5) / 100;
@@ -119,6 +134,48 @@ end
 
 local function MoveFPS_ValidCoord(v)
 	return MoveFPS_Finite(v) and v >= -MAX_COORD and v <= MAX_COORD;
+end
+
+local function MoveFPS_ClampUnit(v)
+	if not MoveFPS_Finite(v) then
+		return 1;
+	end
+	if v < 0 then return 0; end
+	if v > 1 then return 1; end
+	return v;
+end
+
+local function MoveFPS_ParseHex(text)
+	if type(text) ~= "string" then
+		return nil;
+	end
+	local hex = string.match(text, "^%s*#?(%x%x%x%x%x%x)%s*$");
+	if hex then
+		return string.upper(hex);
+	end
+	return nil;
+end
+
+local function MoveFPS_NormalizeColor(hex)
+	return MoveFPS_ParseHex(hex) or DEFAULT_COLOR;
+end
+
+local function MoveFPS_HexToRGB(hex)
+	if type(hex) ~= "string" then
+		return 1, 1, 1;
+	end
+	local r, g, b = string.match(hex, "^(%x%x)(%x%x)(%x%x)$");
+	if not r then
+		return 1, 1, 1;
+	end
+	return tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255;
+end
+
+local function MoveFPS_RGBToHex(r, g, b)
+	return string.format("%02X%02X%02X",
+		math.floor(MoveFPS_ClampUnit(r) * 255 + 0.5),
+		math.floor(MoveFPS_ClampUnit(g) * 255 + 0.5),
+		math.floor(MoveFPS_ClampUnit(b) * 255 + 0.5));
 end
 
 -- recursive default backfill; never overwrites an existing value
@@ -179,6 +236,8 @@ local function MoveFPS_Sanitize(dbt)
 	dbt.placed = dbt.placed and true or false;
 	dbt.remember = dbt.remember and true or false;
 	dbt.toggle = dbt.toggle and true or false;
+	dbt.showLabel = dbt.showLabel and true or false;
+	dbt.color = MoveFPS_NormalizeColor(dbt.color);
 	if type(dbt.win) ~= "table" then
 		dbt.win = {};
 	end
@@ -221,6 +280,19 @@ local function MoveFPS_RestorePoints(region, points)
 	end
 end
 
+-- The region that carries the counter's anchor: FramerateFrame on modern
+-- clients, FramerateLabel on classic while the "FPS:" label is shown, or
+-- FramerateText on classic when the label is hidden.
+local function MoveFPS_AnchorRegion()
+	if MoveFPS_frame then
+		return MoveFPS_frame;
+	end
+	if db and not db.showLabel then
+		return MoveFPS_text;
+	end
+	return MoveFPS_label;
+end
+
 -- Only a counter the player placed gets anchored; an unplaced one must keep
 -- behaving exactly like stock (including every later Blizzard re-anchor).
 local function MoveFPS_ApplyPosition()
@@ -229,9 +301,11 @@ local function MoveFPS_ApplyPosition()
 	end
 	if MoveFPS_frame then
 		MoveFPS_ApplyAnchor(MoveFPS_frame, db.anchor, UIParent, "CENTER", db.x, db.y);
-	else
+	elseif db.showLabel then
 		MoveFPS_ApplyAnchor(MoveFPS_label, db.anchor, UIParent, "CENTER", db.x, db.y);
 		MoveFPS_ApplyAnchor(MoveFPS_text, "LEFT", MoveFPS_label, "RIGHT", 0, 0);
+	else
+		MoveFPS_ApplyAnchor(MoveFPS_text, db.anchor, UIParent, "CENTER", db.x, db.y);
 	end
 end
 
@@ -278,6 +352,8 @@ end
 local function MoveFPS_PositionIsCurrent()
 	if MoveFPS_frame then
 		return MoveFPS_RegionOnPoint(MoveFPS_frame, db.anchor, UIParent, "CENTER", db.x, db.y);
+	elseif not db.showLabel then
+		return MoveFPS_RegionOnPoint(MoveFPS_text, db.anchor, UIParent, "CENTER", db.x, db.y);
 	end
 	return MoveFPS_RegionOnPoint(MoveFPS_label, db.anchor, UIParent, "CENTER", db.x, db.y)
 		and MoveFPS_RegionOnPoint(MoveFPS_text, "LEFT", MoveFPS_label, "RIGHT", 0, 0);
@@ -337,6 +413,34 @@ local function MoveFPS_ApplySize()
 	MoveFPS_ApplyTextSize(MoveFPS_text);
 end
 
+local function MoveFPS_ApplyColor()
+	if not db then
+		return;
+	end
+	local r, g, b = MoveFPS_HexToRGB(db.color);
+	if MoveFPS_label and MoveFPS_label.SetTextColor then
+		MoveFPS_label:SetTextColor(r, g, b);
+	end
+	if MoveFPS_text and MoveFPS_text.SetTextColor then
+		MoveFPS_text:SetTextColor(r, g, b);
+	end
+end
+
+local function MoveFPS_SetColor(hex)
+	if not db then
+		return;
+	end
+	local norm = MoveFPS_ParseHex(hex);
+	if not norm then
+		return;
+	end
+	db.color = norm;
+	MoveFPS_ApplyColor();
+	if RefreshWindow then
+		RefreshWindow();
+	end
+end
+
 -- Modern clients size FramerateFrame from its fontstrings in Blizzard's
 -- ResizeLayoutMixin, which normally runs on the frame's next OnUpdate. A
 -- reset measures immediately after restoring the stock font size, so force
@@ -388,6 +492,45 @@ local function MoveFPS_CounterShown()
 	return MoveFPS_text:IsShown();
 end
 
+-- Show or hide the "FPS:" label prefix. On modern clients, re-anchors
+-- FramerateText to FramerateFrame's TOPLEFT while hidden so ResizeLayoutFrame
+-- shrinks tightly to the number with no leading gap. On classic, hides
+-- FramerateLabel (and only re-shows it when the counter itself is shown).
+local function MoveFPS_ApplyLabel()
+	if not (db and MoveFPS_label and MoveFPS_text) then
+		return;
+	end
+	local wantHide = not db.showLabel;
+	if MoveFPS_frame then
+		if wantHide then
+			MoveFPS_label:Hide();
+			if not MoveFPS_labelHidden then
+				MoveFPS_text:ClearAllPoints();
+				MoveFPS_text:SetPoint("TOPLEFT", MoveFPS_frame, "TOPLEFT", 0, 0);
+				MoveFPS_labelHidden = true;
+			end
+		elseif MoveFPS_labelHidden then
+			MoveFPS_label:Show();
+			MoveFPS_text:ClearAllPoints();
+			MoveFPS_text:SetPoint("LEFT", MoveFPS_label, "RIGHT", 0, 0);
+			MoveFPS_labelHidden = false;
+		end
+	else
+		if wantHide then
+			MoveFPS_label:Hide();
+			MoveFPS_labelHidden = true;
+		elseif MoveFPS_labelHidden then
+			if MoveFPS_CounterShown() then
+				MoveFPS_label:Show();
+			end
+			MoveFPS_labelHidden = false;
+		end
+	end
+	if dragProxy and MoveFPS_UpdateDragProxyAnchors then
+		MoveFPS_UpdateDragProxyAnchors();
+	end
+end
+
 -- The visibility as the player left it: the config window's preview
 -- force-show is not the player's state, but their own toggle while
 -- configuring is.
@@ -411,7 +554,11 @@ local function MoveFPS_SetCounterShownQuietly(shown)
 			WorldFrame.fpsTime = 0;
 		end
 		if shown then
-			MoveFPS_label:Show();
+			if not db or db.showLabel then
+				MoveFPS_label:Show();
+			else
+				MoveFPS_label:Hide();
+			end
 			MoveFPS_text:Show();
 		else
 			MoveFPS_label:Hide();
@@ -424,6 +571,11 @@ end
 local function MoveFPS_OnToggled()
 	if not db or MoveFPS_quietVisibility then
 		return;
+	end
+	-- Classic's ToggleFramerate always calls FramerateLabel:Show() when
+	-- showing the counter; keep the label hidden if the user turned it off.
+	if not MoveFPS_frame and not db.showLabel and MoveFPS_label then
+		MoveFPS_label:Hide();
 	end
 	if db.remember then
 		-- store what the toggle actually did (never a blind flip: the config
@@ -467,7 +619,7 @@ end
 -- The anchored region is the label on classic (the number hangs off its
 -- right edge), so its own rect is what the anchor point is measured on.
 local function MoveFPS_MeasuredAnchor()
-	local region = MoveFPS_frame or MoveFPS_label;
+	local region = MoveFPS_AnchorRegion();
 	local gx, gy = MoveFPS_RectAnchorPoint(region);
 	if gx == nil or gy == nil then
 		return nil, nil;
@@ -543,7 +695,7 @@ local function MoveFPS_TryStoreSettled()
 	if text == nil or text == "" then
 		return false; -- the number has not been rendered yet
 	end
-	local region = MoveFPS_frame or MoveFPS_label;
+	local region = MoveFPS_AnchorRegion();
 	local width = region and region.GetWidth and region:GetWidth();
 	if not (width and width > 0) then
 		return false;
@@ -611,7 +763,7 @@ local function MoveFPS_SetAnchor(anchor)
 	local old, new = ANCHOR_DELTAS[db.anchor], ANCHOR_DELTAS[anchor];
 	db.anchor = anchor;
 	if db.placed then
-		local region = MoveFPS_frame or MoveFPS_label;
+		local region = MoveFPS_AnchorRegion();
 		local w, h = region:GetWidth(), region:GetHeight();
 		if w and h then
 			local dx, dy = (new[1] - old[1]) * w / 2, (new[2] - old[2]) * h / 2;
@@ -629,6 +781,24 @@ local function MoveFPS_SetAnchor(anchor)
 		end
 		MoveFPS_ApplyPosition();
 	else
+		MoveFPS_StoreGamePlacement();
+	end
+	if RefreshWindow then
+		RefreshWindow();
+	end
+end
+
+local function MoveFPS_SetShowLabel(show)
+	if not db then
+		return;
+	end
+	db.showLabel = show and true or false;
+	MoveFPS_ApplyLabel();
+	if db.placed then
+		MoveFPS_ApplyPosition();
+	end
+	MoveFPS_Relayout();
+	if not db.placed then
 		MoveFPS_StoreGamePlacement();
 	end
 	if RefreshWindow then
@@ -686,8 +856,31 @@ local function MoveFPS_SetMoveMode(on)
 	if not on then
 		MoveFPS_EndDrag();
 	end
-	options.moveBtn:SetText(on and "stop moving" or "move counter");
+	if options and options.moveBtn then
+		options.moveBtn:SetText(on and "stop moving" or "move counter");
+	end
 end
+
+MoveFPS_UpdateDragProxyAnchors = function()
+	if not dragProxy then
+		return;
+	end
+	for _, region in ipairs({ dragProxy.square, dragProxy }) do
+		region:ClearAllPoints();
+		if MoveFPS_frame then
+			region:SetPoint("TOPLEFT", MoveFPS_frame, "TOPLEFT", 0, 0);
+			region:SetPoint("BOTTOMRIGHT", MoveFPS_frame, "BOTTOMRIGHT", 0, 0);
+		elseif db and not db.showLabel then
+			region:SetPoint("TOPLEFT", MoveFPS_text, "TOPLEFT", 0, 0);
+			region:SetPoint("BOTTOMRIGHT", MoveFPS_text, "BOTTOMRIGHT", 0, 0);
+		else
+			region:SetPoint("LEFT", MoveFPS_label, "LEFT", 0, 0);
+			region:SetPoint("RIGHT", MoveFPS_text, "RIGHT", 0, 0);
+			region:SetPoint("TOP", MoveFPS_label, "TOP", 0, 0);
+			region:SetPoint("BOTTOM", MoveFPS_label, "BOTTOM", 0, 0);
+		end
+	end
+end;
 
 local function MoveFPS_BuildDragProxy()
 	if dragProxy then
@@ -702,26 +895,16 @@ local function MoveFPS_BuildDragProxy()
 	-- under its artwork fontstrings), and the drag input is a fully
 	-- transparent frame stacked above the text: the text stays readable while
 	-- the invisible frame catches the mouse. Both hug the counter's exact
-	-- visual rectangle (label + number) through relative anchors, so they
-	-- follow every counter move and size change on their own. On classic the
-	-- carrier is that hierarchy: sharing it also makes the overlay follow the
+	-- visual rectangle through relative anchors, so they follow every counter
+	-- move, label toggle and size change on their own. On classic the carrier
+	-- is that hierarchy: sharing it also makes the overlay follow the
 	-- elevated strata the picker sets.
 	local parent = MoveFPS_strataCarrier or MoveFPS_frame or WorldFrame;
 	local square = parent:CreateTexture(nil, "BACKGROUND");
 	square:SetColorTexture(0, 1, 0, 0.5);
 	dragProxy = CreateFrame("Frame", "Move_FPS_CounterDragProxy", parent);
-	for _, region in ipairs({ square, dragProxy }) do
-		if MoveFPS_frame then
-			region:SetPoint("TOPLEFT", MoveFPS_frame, "TOPLEFT", 0, 0);
-			region:SetPoint("BOTTOMRIGHT", MoveFPS_frame, "BOTTOMRIGHT", 0, 0);
-		else
-			region:SetPoint("LEFT", MoveFPS_label, "LEFT", 0, 0);
-			region:SetPoint("RIGHT", MoveFPS_text, "RIGHT", 0, 0);
-			region:SetPoint("TOP", MoveFPS_label, "TOP", 0, 0);
-			region:SetPoint("BOTTOM", MoveFPS_label, "BOTTOM", 0, 0);
-		end
-	end
 	dragProxy.square = square;
+	MoveFPS_UpdateDragProxyAnchors();
 	dragProxy:Hide();
 	square:Hide();
 	dragProxy:EnableMouse(true);
@@ -774,7 +957,7 @@ local function MoveFPS_ReleaseFocus()
 	if not options then
 		return;
 	end
-	for _, key in ipairs({ "xBox", "yBox", "sizeBox" }) do
+	for _, key in ipairs({ "xBox", "yBox", "sizeBox", "colorBox" }) do
 		local box = options[key];
 		if box then
 			box:ClearFocus();
@@ -800,9 +983,83 @@ local function MoveFPS_MakeLabel(parent, text, fontObject, point, relativeTo, re
 	return fs;
 end
 
+-- Info icons: the spellbook's hi-res "i" (Interface\Common\Help-I,
+-- present in the game data of every flavor), stretched full-canvas to 16px.
+-- Deliberately a mouse-enabled Frame, not a Button: buttons press/highlight on
+-- hover while this one does nothing on click. One icon sits between each row's
+-- label and its control (labels are FontStrings, which never receive mouse
+-- events). InputBox rows absorb the 5px border-cap nudge in the icon's offset
+-- so every icon and label edge stays aligned.
+local function MoveFPS_BuildInfoIcons()
+	if not (options and options.xBox and options.xLabel
+		and options.sizeBox and options.sizeLabel
+		and options.decimals and options.decimalsLabel
+		and options.anchorBtn and options.anchorBtn.MoveFPS_label
+		and options.strataBtn and options.strataBtn.MoveFPS_label
+		and options.colorSwatch and options.colorLabel
+		and options.showLabel and options.showLabelLabel
+		and options.remember and options.rememberLabel) then
+		return;
+	end
+	if options.sizeLabel.MoveFPS_icon then
+		return; -- built once
+	end
+	local rows = {
+		{ control = options.xBox, label = options.xLabel,
+			dx = -(MoveFPS_ICON_GAP + MoveFPS_BOX_NUDGE),
+			tip = "Set the counter's X and Y coordinates from screen center.\nType exact values, or drag it in move mode." },
+		{ control = options.sizeBox, label = options.sizeLabel,
+			dx = -(MoveFPS_ICON_GAP + MoveFPS_BOX_NUDGE),
+			tip = "Change the counter's text size.\nDefaults to the game's own font size." },
+		{ control = options.decimals, label = options.decimalsLabel,
+			dx = -MoveFPS_ICON_GAP,
+			tip = "Choose how many decimal places the framerate shows (0, 1 or 2)." },
+		{ control = options.anchorBtn, label = options.anchorBtn.MoveFPS_label,
+			dx = -MoveFPS_ICON_GAP,
+			tip = "Choose which part of the counter stays put when its width changes." },
+		{ control = options.strataBtn, label = options.strataBtn.MoveFPS_label,
+			dx = -MoveFPS_ICON_GAP,
+			tip = "Selects the overlay preference (strata) of the FPS counter.\n2 = lowest\n9 = highest" },
+		{ control = options.colorSwatch, label = options.colorLabel,
+			dx = -MoveFPS_ICON_GAP,
+			tip = "Set the color of the FPS text.\nClick the swatch for the color picker, or enter an RRGGBB hex code." },
+		{ control = options.showLabel, label = options.showLabelLabel,
+			dx = -MoveFPS_ICON_GAP,
+			tip = "Show or hide the 'FPS:' prefix before the number." },
+		{ control = options.remember, label = options.rememberLabel,
+			dx = -MoveFPS_ICON_GAP,
+			tip = "Remember whether the counter is shown or hidden between sessions." },
+	};
+	for _, row in ipairs(rows) do
+		local icon = CreateFrame("Frame", nil, options);
+		icon:SetSize(MoveFPS_ICON_SIZE, MoveFPS_ICON_SIZE);
+		icon:SetPoint("RIGHT", row.control, "LEFT", row.dx, 0);
+		icon:EnableMouse(true);
+		local art = icon:CreateTexture(nil, "ARTWORK");
+		art:SetAllPoints();
+		art:SetTexture("Interface\\Common\\Help-I");
+		row.label:ClearAllPoints();
+		row.label:SetPoint("RIGHT", icon, "LEFT", -MoveFPS_ICON_GAP, 0);
+		icon:SetScript("OnEnter", function(self)
+			if GameTooltip then
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+				GameTooltip:SetText(row.tip);
+				GameTooltip:Show();
+			end
+		end);
+		icon:SetScript("OnLeave", function()
+			if GameTooltip then
+				GameTooltip:Hide();
+			end
+		end);
+		row.label.MoveFPS_icon = icon;
+	end
+end
+
 -- Enter applies the typed value; Escape or clicking away discards it. Either
 -- way the box then shows the stored value again (formatted, so invalid input
--- visibly reverts)
+-- visibly reverts). Passes raw text to onEnter so numeric and hex boxes share
+-- one builder.
 local function MoveFPS_MakeEditBox(parent, width, maxLetters, point, relativeTo, relPoint, x, y, onEnter)
 	local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate");
 	box:SetSize(width, 28);
@@ -832,9 +1089,9 @@ local function MoveFPS_MakeEditBox(parent, width, maxLetters, point, relativeTo,
 	end);
 	box:SetScript("OnEnterPressed", function(self)
 		-- read before ClearFocus: losing focus reverts the text
-		local v = tonumber(self:GetText());
-		if db and v then
-			onEnter(v);
+		local text = self:GetText();
+		if db then
+			onEnter(text);
 		end
 		self:ClearFocus();
 		Revert();
@@ -849,7 +1106,7 @@ local function MoveFPS_BuildOptionsWindow()
 	end
 	options = CreateFrame("Frame", "Move_FPS_CounterOptions", UIParent, "BackdropTemplate");
 	options:SetFrameStrata("HIGH");
-	options:SetSize(292, 214);
+	options:SetSize(320, 304);
 	options:SetMovable(true);
 	options:EnableMouse(true);
 	options:SetClampedToScreen(true);
@@ -891,7 +1148,7 @@ local function MoveFPS_BuildOptionsWindow()
 	end);
 	if WorldFrame then
 		WorldFrame:HookScript("OnMouseUp", function()
-			if options:IsShown() then
+			if options and options:IsShown() then
 				MoveFPS_ReleaseFocus();
 			end
 		end);
@@ -923,42 +1180,38 @@ local function MoveFPS_BuildOptionsWindow()
 	end);
 
 	-- position: x/y coordinates with two decimal places, side by side; the
-	-- labels are edge-anchored to their boxes so they sit on the same row
-	options.xBox = MoveFPS_MakeEditBox(options, 80, 9, "TOPLEFT", options, "TOPLEFT", 52, -32, function(v)
-		if MoveFPS_ValidCoord(v) then
+	-- layout pass centers the pair horizontally
+	options.xBox = MoveFPS_MakeEditBox(options, 80, 9, "TOPLEFT", options, "TOPLEFT", 68 + MoveFPS_BOX_NUDGE, -38, function(text)
+		local v = tonumber(text);
+		if v and MoveFPS_ValidCoord(v) then
 			db.x = MoveFPS_Round2(v);
 			MoveFPS_Place();
 		end
 	end);
-	options.xLabel = MoveFPS_MakeLabel(options, "X", "GameFontNormalLarge", "RIGHT", options.xBox, "LEFT", -12, 0);
-	options.yBox = MoveFPS_MakeEditBox(options, 80, 9, "TOPLEFT", options, "TOPLEFT", 176, -32, function(v)
-		if MoveFPS_ValidCoord(v) then
+	options.xLabel = MoveFPS_MakeLabel(options, "X", "GameFontNormalLarge", "RIGHT", options.xBox, "LEFT", -(MoveFPS_LABEL_GAP + MoveFPS_BOX_NUDGE), 0);
+	options.yBox = MoveFPS_MakeEditBox(options, 80, 9, "TOPLEFT", options, "TOPLEFT", 188 + MoveFPS_BOX_NUDGE, -38, function(text)
+		local v = tonumber(text);
+		if v and MoveFPS_ValidCoord(v) then
 			db.y = MoveFPS_Round2(v);
 			MoveFPS_Place();
 		end
 	end);
-	options.yLabel = MoveFPS_MakeLabel(options, "Y", "GameFontNormalLarge", "RIGHT", options.yBox, "LEFT", -12, 0);
+	options.yLabel = MoveFPS_MakeLabel(options, "Y", "GameFontNormalLarge", "RIGHT", options.yBox, "LEFT", -(MoveFPS_LABEL_GAP + MoveFPS_BOX_NUDGE), 0);
 
-	-- text size: one decimal place; defaults to the game's own size; the box
-	-- shares the slider/dropdown column and its label right-aligns with the
-	-- other row labels. x is 101, not 96: the InputBoxTemplate's left border
-	-- cap protrudes 5px past the frame edge, so 101 puts the visible border
-	-- exactly on the column edge the slider and dropdown start at
-	options.sizeBox = MoveFPS_MakeEditBox(options, 80, 5, "TOPLEFT", options, "TOPLEFT", 101, -68, function(v)
-		if MoveFPS_ValidSize(v) then
+	-- text size: one decimal place; defaults to the game's own size
+	options.sizeBox = MoveFPS_MakeEditBox(options, 80, 5, "TOPLEFT", options, "TOPLEFT", MoveFPS_CONTROL_X + MoveFPS_BOX_NUDGE, -74, function(text)
+		local v = tonumber(text);
+		if v and MoveFPS_ValidSize(v) then
 			db.size = MoveFPS_Round1(v);
 			MoveFPS_ApplySize();
 		end
 	end);
-	-- 17 = the labels' shared 12px gap from the visible border + the 5px the
-	-- border cap protrudes past the frame edge, so the right edges of the
-	-- Size/Decimals/Anchor labels stay on one line
-	options.sizeLabel = MoveFPS_MakeLabel(options, "Size", "GameFontNormalLarge", "RIGHT", options.sizeBox, "LEFT", -17, 0);
+	options.sizeLabel = MoveFPS_MakeLabel(options, "Size", "GameFontNormalLarge", "RIGHT", options.sizeBox, "LEFT", -(MoveFPS_LABEL_GAP + MoveFPS_BOX_NUDGE), 0);
 
 	-- decimals: compact slider, 0-2
 	options.decimals = CreateFrame("Slider", nil, options, "OptionsSliderTemplate");
 	options.decimals:SetSize(160, 14);
-	options.decimals:SetPoint("TOPLEFT", options, "TOPLEFT", 96, -104);
+	options.decimals:SetPoint("TOPLEFT", options, "TOPLEFT", MoveFPS_CONTROL_X, -110);
 	options.decimals:SetMinMaxValues(0, 2);
 	options.decimals:SetValueStep(1);
 	options.decimals:SetObeyStepOnDrag(true);
@@ -967,7 +1220,7 @@ local function MoveFPS_BuildOptionsWindow()
 			options.decimals[part]:Hide();
 		end
 	end
-	options.decimalsLabel = MoveFPS_MakeLabel(options, "Decimals", "GameFontNormalLarge", "RIGHT", options.decimals, "LEFT", -12, 0);
+	options.decimalsLabel = MoveFPS_MakeLabel(options, "Decimals", "GameFontNormalLarge", "RIGHT", options.decimals, "LEFT", -MoveFPS_LABEL_GAP, 0);
 	options.decimalsValue = MoveFPS_MakeLabel(options, "1", "GameFontNormalLarge", "LEFT", options.decimals, "RIGHT", 6, 0);
 	options.decimals:SetScript("OnValueChanged", function(self, value)
 		value = math.floor(value + 0.5);
@@ -982,12 +1235,75 @@ local function MoveFPS_BuildOptionsWindow()
 		end
 	end);
 
-	-- remember the counter's visibility between sessions: the label +
-	-- checkbox pair sits centered in the window, below the strata row
-	options.rememberLabel = MoveFPS_MakeLabel(options, "Remember", "GameFontNormalLarge", "TOPLEFT", options, "TOPLEFT", 91, -188); -- pair (label + 8 + checkbox) centered horizontally
+	-- color: swatch button (opens WoW's ColorPickerFrame) + RRGGBB
+	-- hex box right beside it so the player can either pick or paste a hex code
+	options.colorSwatch = CreateFrame("Button", nil, options);
+	options.colorSwatch:SetSize(24, 24);
+	options.colorSwatch:SetPoint("TOPLEFT", options, "TOPLEFT", MoveFPS_CONTROL_X, -204);
+	local swatchBg = options.colorSwatch:CreateTexture(nil, "BACKGROUND");
+	swatchBg:SetAllPoints(options.colorSwatch);
+	swatchBg:SetColorTexture(0.25, 0.25, 0.25, 1);
+	options.colorSwatch.tex = options.colorSwatch:CreateTexture(nil, "OVERLAY");
+	options.colorSwatch.tex:SetPoint("TOPLEFT", options.colorSwatch, "TOPLEFT", 1, -1);
+	options.colorSwatch.tex:SetPoint("BOTTOMRIGHT", options.colorSwatch, "BOTTOMRIGHT", -1, 1);
+	options.colorSwatch.tex:SetColorTexture(1, 1, 1, 1);
+	options.colorSwatch:SetScript("OnClick", function()
+		if not (db and ColorPickerFrame and ColorPickerFrame.SetupColorPickerAndShow) then
+			return;
+		end
+		MoveFPS_ReleaseFocus();
+		local origHex = db.color;
+		local r, g, b = MoveFPS_HexToRGB(origHex);
+		ColorPickerFrame:SetupColorPickerAndShow({
+			r = r,
+			g = g,
+			b = b,
+			hasOpacity = false,
+			swatchFunc = function()
+				if not db then
+					return;
+				end
+				local r2, g2, b2 = ColorPickerFrame:GetColorRGB();
+				db.color = MoveFPS_RGBToHex(r2, g2, b2);
+				MoveFPS_ApplyColor();
+				if RefreshWindow then
+					RefreshWindow();
+				end
+			end,
+			cancelFunc = function()
+				if not db then
+					return;
+				end
+				db.color = origHex;
+				MoveFPS_ApplyColor();
+				if RefreshWindow then
+					RefreshWindow();
+				end
+			end,
+		});
+	end);
+	options.colorLabel = MoveFPS_MakeLabel(options, "Color", "GameFontNormalLarge", "RIGHT", options.colorSwatch, "LEFT", -MoveFPS_LABEL_GAP, 0);
+	options.colorBox = MoveFPS_MakeEditBox(options, 80, 7, "LEFT", options.colorSwatch, "RIGHT", 6 + MoveFPS_BOX_NUDGE, 0, function(text)
+		MoveFPS_SetColor(text);
+	end);
+
+	-- show or hide the "FPS:" label prefix (unchecked = number only)
+	options.showLabel = CreateFrame("CheckButton", "Move_FPS_CounterShowLabel", options, "UICheckButtonTemplate");
+	options.showLabel:SetSize(22, 22);
+	options.showLabel:SetPoint("TOPLEFT", options, "TOPLEFT", MoveFPS_CONTROL_X, -238);
+	options.showLabelLabel = MoveFPS_MakeLabel(options, "Label", "GameFontNormalLarge", "RIGHT", options.showLabel, "LEFT", -MoveFPS_LABEL_GAP, 0);
+	options.showLabel:SetScript("OnClick", function(self)
+		if not db then
+			return;
+		end
+		MoveFPS_SetShowLabel(self:GetChecked());
+	end);
+
+	-- remember the counter's visibility between sessions
 	options.remember = CreateFrame("CheckButton", "Move_FPS_CounterRemember", options, "UICheckButtonTemplate");
 	options.remember:SetSize(22, 22);
-	options.remember:SetPoint("LEFT", options.rememberLabel, "RIGHT", 8, 0);
+	options.remember:SetPoint("TOPLEFT", options, "TOPLEFT", MoveFPS_CONTROL_X, -268);
+	options.rememberLabel = MoveFPS_MakeLabel(options, "Remember", "GameFontNormalLarge", "RIGHT", options.remember, "LEFT", -MoveFPS_LABEL_GAP, 0);
 	options.remember:SetScript("OnClick", function(self)
 		if not db then
 			return;
@@ -1055,12 +1371,22 @@ local function MoveFPS_BuildOptionsWindow()
 		if options.strataBtn then
 			options.strataBtn:SetText(MoveFPS_StrataLabel(db.strata or stockStrataIndex));
 		end
+		if options.colorSwatch and options.colorSwatch.tex then
+			local r, g, b = MoveFPS_HexToRGB(db.color);
+			options.colorSwatch.tex:SetColorTexture(r, g, b, 1);
+		end
+		if options.colorBox then
+			SyncBox(options.colorBox, db.color);
+		end
+		if options.showLabel then
+			options.showLabel:SetChecked(db.showLabel);
+		end
 		options.remember:SetChecked(db.remember);
 	end
 end
 
--- the anchor picker needs the menu system; load it lazily where it is not
--- loaded yet, and fall back to a cycling button where it does not exist
+-- the pickers need the menu system; load it lazily where it is not loaded yet,
+-- and fall back to a cycling button where it does not exist
 local function MoveFPS_EnsureMenuUtil()
 	if not MenuUtil then
 		local loadAddOn = C_AddOns and C_AddOns.LoadAddOn;
@@ -1070,81 +1396,155 @@ local function MoveFPS_EnsureMenuUtil()
 	end
 end
 
--- shared placement + row label for both picker variants (anchor and strata)
-local function MoveFPS_StylePickerButton(button, label, rowTop, textWidth)
-	button:SetSize(160, 24);
-	button:SetPoint("TOPLEFT", options, "TOPLEFT", 96, rowTop);
+-- Size a dropdown from its entries, measured live: a scratch
+-- FontString in the dropdown font carries each entry, so the width follows the
+-- client's real metrics without hardcoded widths.
+local function MoveFPS_MeasureDropdown(entries)
+	local scratch = options.MoveFPS_scratch;
+	if not scratch then
+		scratch = options:CreateFontString(nil, "OVERLAY");
+		scratch:SetFontObject("GameFontHighlightLarge");
+		options.MoveFPS_scratch = scratch;
+	end
+	local widest = 0;
+	for _, text in ipairs(entries) do
+		scratch:SetText(text);
+		local w = scratch:GetStringWidth();
+		if w and w > widest then
+			widest = w;
+		end
+	end
+	return math.ceil(widest) + MoveFPS_DROPDOWN_PAD;
+end
+
+local function MoveFPS_StyleDropdown(button, label, rowTop, entries)
+	button:SetSize(MoveFPS_MeasureDropdown(entries), 24);
+	button:SetPoint("TOPLEFT", options, "TOPLEFT", MoveFPS_CONTROL_X, rowTop);
 	if button.Text then
 		-- the classic template right-aligns the text at a small size
 		button.Text:SetFontObject("GameFontHighlightLarge");
 		button.Text:SetJustifyH("LEFT");
-		if textWidth then
-			button.Text:SetWidth(textWidth); -- room for BOTTOMRIGHT beside the arrow
-		end
 	end
-	return MoveFPS_MakeLabel(options, label, "GameFontNormalLarge", "RIGHT", button, "LEFT", -12, 0);
+	button.MoveFPS_label = MoveFPS_MakeLabel(options, label, "GameFontNormalLarge", "RIGHT", button, "LEFT", -MoveFPS_LABEL_GAP, 0);
 end
 
-local function MoveFPS_BuildAnchorDropdown()
-	local button = CreateFrame("DropdownButton", nil, options, "WowStyle1DropdownTemplate");
-	options.anchorLabel = MoveFPS_StylePickerButton(button, "Anchor", -128, 124);
-	button:SetupMenu(function(_, rootDescription)
+-- Both pickers (anchor and strata) share one table-driven picker/fallback
+-- split: a dropdown where the menu system exists, a cycling
+-- button where it does not.
+local function MoveFPS_BuildPicker(spec)
+	local btn = CreateFrame("DropdownButton", nil, options, "WowStyle1DropdownTemplate");
+	MoveFPS_StyleDropdown(btn, spec.label, spec.rowTop, spec.labels);
+	btn:SetupMenu(function(_, rootDescription)
 		if not db then
 			return;
 		end
-		for _, a in ipairs(ANCHOR_LIST) do
-			rootDescription:CreateRadio(a, function(data)
-				return db.anchor == data;
-			end, MoveFPS_SetAnchor, a);
+		for i, text in ipairs(spec.labels) do
+			local val = spec.valueAt(i);
+			rootDescription:CreateRadio(text,
+				function(data)
+					return spec.get() == data;
+				end,
+				function(data)
+					spec.set(data);
+				end, val);
 		end
 	end);
-	options.anchorBtn = button;
+	options[spec.key] = btn;
+	options[spec.labelKey] = btn.MoveFPS_label;
 end
 
-local function MoveFPS_BuildAnchorFallback()
-	local button = CreateFrame("Button", nil, options, "UIPanelButtonTemplate");
-	options.anchorLabel = MoveFPS_StylePickerButton(button, "Anchor", -128, 124);
-	button:SetScript("OnClick", function()
+local function MoveFPS_BuildPickerFallback(spec)
+	local btn = CreateFrame("Button", nil, options, "UIPanelButtonTemplate");
+	MoveFPS_StyleDropdown(btn, spec.label, spec.rowTop, spec.labels);
+	btn:SetScript("OnClick", function()
 		if not db then
 			return;
 		end
-		for i, a in ipairs(ANCHOR_LIST) do
-			if a == db.anchor then
-				MoveFPS_SetAnchor(ANCHOR_LIST[i + 1] or ANCHOR_LIST[1]);
-				return;
+		local cur = spec.get();
+		local curIdx = 0;
+		for i = 1, #spec.labels do
+			if spec.valueAt(i) == cur then
+				curIdx = i;
+				break;
 			end
 		end
+		spec.set(spec.valueAt(curIdx % #spec.labels + 1));
 	end);
-	options.anchorBtn = button;
+	options[spec.key] = btn;
+	options[spec.labelKey] = btn.MoveFPS_label;
 end
 
-local function MoveFPS_BuildStrataDropdown()
-	local button = CreateFrame("DropdownButton", nil, options, "WowStyle1DropdownTemplate");
-	options.strataLabel = MoveFPS_StylePickerButton(button, "Strata", -158);
-	button:SetupMenu(function(_, rootDescription)
-		if not db then
-			return;
-		end
-		for i, text in ipairs(MoveFPS_STRATA_LABELS) do
-			rootDescription:CreateRadio(text, function(data)
-				return db.strata == data;
-			end, MoveFPS_SetStrata, i);
-		end
-	end);
-	options.strataBtn = button;
-end
+local MoveFPS_PICKERS = {
+	{ key = "anchorBtn", labelKey = "anchorLabel", label = "Anchor", rowTop = -140, labels = ANCHOR_LIST,
+		get = function() return db.anchor; end,
+		set = function(v) MoveFPS_SetAnchor(v); end,
+		valueAt = function(i) return ANCHOR_LIST[i]; end },
+	{ key = "strataBtn", labelKey = "strataLabel", label = "Strata", rowTop = -172, labels = MoveFPS_STRATA_LABELS,
+		get = function() return db.strata or stockStrataIndex; end,
+		set = function(v) MoveFPS_SetStrata(v); end,
+		valueAt = function(i) return i; end },
+};
 
-local function MoveFPS_BuildStrataFallback()
-	local button = CreateFrame("Button", nil, options, "UIPanelButtonTemplate");
-	options.strataLabel = MoveFPS_StylePickerButton(button, "Strata", -158);
-	button:SetScript("OnClick", function()
-		if not db then
+-- Center the widest label+icon+control row in the window, then
+-- left-align every other single-column control to that row's control edge.
+-- The side-by-side X/Y row is centered independently as a pair.
+local function MoveFPS_LayoutControls()
+	if not (options and options.xBox and options.xLabel and options.yBox and options.yLabel
+		and options.sizeBox and options.sizeLabel
+		and options.decimals and options.decimalsLabel and options.decimalsValue
+		and options.anchorBtn and options.anchorBtn.MoveFPS_label
+		and options.strataBtn and options.strataBtn.MoveFPS_label
+		and options.colorSwatch and options.colorBox and options.colorLabel
+		and options.showLabel and options.showLabelLabel
+		and options.remember and options.rememberLabel) then
+		return;
+	end
+	local iconSpan = MoveFPS_ICON_GAP + MoveFPS_ICON_SIZE + MoveFPS_ICON_GAP;
+	local function shift(control, x)
+		local point, relTo, relPoint, _, y = control:GetPoint(1);
+		if not point then
 			return;
 		end
-		-- cycle the real values only, wrapping around
-		MoveFPS_SetStrata((db.strata or 0) % MAX_STRATA + 1);
-	end);
-	options.strataBtn = button;
+		control:ClearAllPoints();
+		control:SetPoint(point, relTo, relPoint, x, y);
+	end
+
+	-- single-column rows share one controlX derived from the widest row
+	local rows = {
+		{ control = options.sizeBox, label = options.sizeLabel, cw = options.sizeBox:GetWidth(), nudge = MoveFPS_BOX_NUDGE },
+		{ control = options.decimals, label = options.decimalsLabel,
+			cw = options.decimals:GetWidth() + 6 + (options.decimalsValue:GetStringWidth() or 0), nudge = 0 },
+		{ control = options.anchorBtn, label = options.anchorBtn.MoveFPS_label, cw = options.anchorBtn:GetWidth(), nudge = 0 },
+		{ control = options.strataBtn, label = options.strataBtn.MoveFPS_label, cw = options.strataBtn:GetWidth(), nudge = 0 },
+		{ control = options.colorSwatch, label = options.colorLabel,
+			cw = options.colorSwatch:GetWidth() + 6 + options.colorBox:GetWidth(), nudge = 0 },
+		{ control = options.showLabel, label = options.showLabelLabel, cw = options.showLabel:GetWidth(), nudge = 0 },
+		{ control = options.remember, label = options.rememberLabel, cw = options.remember:GetWidth(), nudge = 0 },
+	};
+	local widest, wideLabW = 0, 0;
+	for _, row in ipairs(rows) do
+		local lw = row.label:GetStringWidth() or 0;
+		local rw = lw + iconSpan + (row.cw or 0);
+		if rw > widest then
+			widest, wideLabW = rw, lw;
+		end
+	end
+	local controlX = (options:GetWidth() - widest) / 2 + wideLabW + iconSpan;
+	for _, row in ipairs(rows) do
+		shift(row.control, controlX + row.nudge);
+	end
+
+	-- side-by-side X/Y row: center the full pair horizontally in the window
+	local pairGap = 16;
+	local xLabW = options.xLabel:GetStringWidth() or 0;
+	local yLabW = options.yLabel:GetStringWidth() or 0;
+	local xBoxW = options.xBox:GetWidth() or 80;
+	local yBoxW = options.yBox:GetWidth() or 80;
+	local pairW = xLabW + iconSpan + xBoxW + pairGap + yLabW + MoveFPS_LABEL_GAP + yBoxW;
+	local xBoxX = (options:GetWidth() - pairW) / 2 + xLabW + iconSpan;
+	local yBoxX = xBoxX + xBoxW + pairGap + yLabW + MoveFPS_LABEL_GAP;
+	shift(options.xBox, xBoxX + MoveFPS_BOX_NUDGE);
+	shift(options.yBox, yBoxX + MoveFPS_BOX_NUDGE);
 end
 
 -- ----------------------------------------------------------------------------
@@ -1273,18 +1673,16 @@ local function MoveFPS_EnsureInit()
 			MoveFPS_BuildOptionsWindow();
 		end);
 	end
-	if options and not options.anchorBtn then
-		pcall(MoveFPS_BuildAnchorDropdown);
-		if not options.anchorBtn then
-			pcall(MoveFPS_BuildAnchorFallback);
+	for _, spec in ipairs(MoveFPS_PICKERS) do
+		if options and not options[spec.key] then
+			pcall(MoveFPS_BuildPicker, spec);
+			if not options[spec.key] then
+				pcall(MoveFPS_BuildPickerFallback, spec);
+			end
 		end
 	end
-	if options and not options.strataBtn then
-		pcall(MoveFPS_BuildStrataDropdown);
-		if not options.strataBtn then
-			pcall(MoveFPS_BuildStrataFallback);
-		end
-	end
+	pcall(MoveFPS_BuildInfoIcons);
+	pcall(MoveFPS_LayoutControls);
 	if not MoveFPS_stateLoaded then
 		return;
 	end
@@ -1300,6 +1698,9 @@ local function MoveFPS_EnsureInit()
 		MoveFPS_StartGuard();
 		MoveFPS_ApplySize();
 		MoveFPS_ApplyStrata();
+		MoveFPS_ApplyColor();
+		MoveFPS_ApplyLabel();
+		MoveFPS_Relayout();
 		if not db.placed then
 			MoveFPS_StoreGamePlacement(); -- self-guarded: no-op when unreadable
 			MoveFPS_RefreshGamePlacement(); -- re-measure once the text has laid out
@@ -1308,6 +1709,7 @@ local function MoveFPS_EnsureInit()
 		-- does not count as a user toggle. Toggle flips: only when hidden.
 		if db.remember and db.toggle and not MoveFPS_CounterShown() then
 			MoveFPS_toggle();
+			MoveFPS_ApplyLabel(); -- classic ToggleFramerate shows FramerateLabel
 		end
 		if MoveFPS_frame then
 			-- retail: post-hooks on Show/Hide. NEVER hooksecurefunc the
@@ -1325,6 +1727,8 @@ local function MoveFPS_EnsureInit()
 		MoveFPS_StartGuard();
 		MoveFPS_ApplySize();
 		MoveFPS_ApplyStrata();
+		MoveFPS_ApplyColor();
+		MoveFPS_ApplyLabel();
 	end
 	MoveFPS_PlaceWindow();
 end
@@ -1391,7 +1795,9 @@ SlashCmdList.MOVEFPS = function(msg)
 		end
 		MoveFPS_ApplySize();
 		MoveFPS_ApplyStrata();
-		MoveFPS_Relayout(); -- size changes only lay out on the next OnUpdate
+		MoveFPS_ApplyColor();
+		MoveFPS_ApplyLabel();
+		MoveFPS_Relayout(); -- size/label changes only lay out on the next OnUpdate
 		MoveFPS_StoreGamePlacement();
 		MoveFPS_PlaceWindow();
 	elseif options then
