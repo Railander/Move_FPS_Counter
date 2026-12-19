@@ -70,7 +70,7 @@ local MAX_COORD = 100000;
 local DEFAULT_COLOR = "FFFFFF";
 
 -- config window geometry: initial control column (the layout pass below
--- below refines it); label gap; InputBoxTemplate left border cap nudge (~5px);
+-- refines it); label gap; InputBoxTemplate left border cap nudge (~5px);
 -- dropdown arrow-column padding; info-icon size and gap
 local MoveFPS_CONTROL_X = 104;
 local MoveFPS_LABEL_GAP = 12;
@@ -101,9 +101,11 @@ local counterTouchedWhileOpen; -- the player toggled visibility while configurin
 local MoveFPS_grabDX, MoveFPS_grabDY; -- cursor offset from the anchor point at grab time
 local MoveFPS_stateLoaded = false;    -- flavor resolved + db backfilled
 local MoveFPS_initDone = false;       -- one-time login restore finished
+local MoveFPS_worldHooked = false;    -- WorldFrame click-away hook installed once
 local MoveFPS_dragActive = false;     -- a drag gesture is in flight
 local MoveFPS_quietVisibility = false; -- programmatic Show/Hide: don't track as a user toggle
 local MoveFPS_labelHidden = false;    -- true while the "FPS:" label is hidden by db.showLabel
+local MoveFPS_colorSession = 0;       -- invalidates stale ColorPicker cancel/swatch after reset
 local MoveFPS_CancelSettle;           -- assigned below: stop the bounded settle re-measure
 local MoveFPS_UpdateDragProxyAnchors; -- assigned below: hug visible counter regions
 
@@ -243,8 +245,8 @@ local function MoveFPS_Sanitize(dbt)
 	end
 	dbt.win.x = MoveFPS_Round2(tonumber(dbt.win.x) or 0);
 	dbt.win.y = MoveFPS_Round2(tonumber(dbt.win.y) or 0);
-	if not MoveFPS_Finite(dbt.win.x) then dbt.win.x = 0; end
-	if not MoveFPS_Finite(dbt.win.y) then dbt.win.y = 0; end
+	if not MoveFPS_ValidCoord(dbt.win.x) then dbt.win.x = 0; end
+	if not MoveFPS_ValidCoord(dbt.win.y) then dbt.win.y = 0; end
 end
 
 -- ----------------------------------------------------------------------------
@@ -697,7 +699,7 @@ local function MoveFPS_TryStoreSettled()
 	end
 	local region = MoveFPS_AnchorRegion();
 	local width = region and region.GetWidth and region:GetWidth();
-	if not (width and width > 0) then
+	if not (MoveFPS_Finite(width) and width > 0) then
 		return false;
 	end
 	if MoveFPS_settleWidth == nil then
@@ -765,7 +767,7 @@ local function MoveFPS_SetAnchor(anchor)
 	if db.placed then
 		local region = MoveFPS_AnchorRegion();
 		local w, h = region:GetWidth(), region:GetHeight();
-		if w and h then
+		if MoveFPS_Finite(w) and MoveFPS_Finite(h) then
 			local dx, dy = (new[1] - old[1]) * w / 2, (new[2] - old[2]) * h / 2;
 			local wasX, wasY = db.x, db.y;
 			-- a switch at the coordinate limit must not store a spot the
@@ -902,8 +904,9 @@ local function MoveFPS_BuildDragProxy()
 	local parent = MoveFPS_strataCarrier or MoveFPS_frame or WorldFrame;
 	local square = parent:CreateTexture(nil, "BACKGROUND");
 	square:SetColorTexture(0, 1, 0, 0.5);
-	dragProxy = CreateFrame("Frame", "Move_FPS_CounterDragProxy", parent);
-	dragProxy.square = square;
+	local proxy = CreateFrame("Frame", "Move_FPS_CounterDragProxy", parent);
+	proxy.square = square;
+	dragProxy = proxy;
 	MoveFPS_UpdateDragProxyAnchors();
 	dragProxy:Hide();
 	square:Hide();
@@ -944,6 +947,7 @@ local function MoveFPS_BuildDragProxy()
 		MoveFPS_DragUpdate(); -- exact final position (drag still active)
 		MoveFPS_EndDrag();
 	end);
+	dragProxy:SetScript("OnHide", MoveFPS_EndDrag);
 end
 
 -- ----------------------------------------------------------------------------
@@ -953,11 +957,13 @@ end
 -- RefreshWindow call site is nil-guarded
 -- ----------------------------------------------------------------------------
 
+local MoveFPS_EDIT_BOX_KEYS = { "xBox", "yBox", "sizeBox", "colorBox" };
+
 local function MoveFPS_ReleaseFocus()
 	if not options then
 		return;
 	end
-	for _, key in ipairs({ "xBox", "yBox", "sizeBox", "colorBox" }) do
+	for _, key in ipairs(MoveFPS_EDIT_BOX_KEYS) do
 		local box = options[key];
 		if box then
 			box:ClearFocus();
@@ -1146,7 +1152,8 @@ local function MoveFPS_BuildOptionsWindow()
 			self:StartMoving();
 		end
 	end);
-	if WorldFrame then
+	if WorldFrame and not MoveFPS_worldHooked then
+		MoveFPS_worldHooked = true;
 		WorldFrame:HookScript("OnMouseUp", function()
 			if options and options:IsShown() then
 				MoveFPS_ReleaseFocus();
@@ -1204,6 +1211,10 @@ local function MoveFPS_BuildOptionsWindow()
 		if v and MoveFPS_ValidSize(v) then
 			db.size = MoveFPS_Round1(v);
 			MoveFPS_ApplySize();
+			MoveFPS_Relayout();
+			if not db.placed then
+				MoveFPS_StoreGamePlacement();
+			end
 		end
 	end);
 	options.sizeLabel = MoveFPS_MakeLabel(options, "Size", "GameFontNormalLarge", "RIGHT", options.sizeBox, "LEFT", -(MoveFPS_LABEL_GAP + MoveFPS_BOX_NUDGE), 0);
@@ -1223,8 +1234,11 @@ local function MoveFPS_BuildOptionsWindow()
 	options.decimalsLabel = MoveFPS_MakeLabel(options, "Decimals", "GameFontNormalLarge", "RIGHT", options.decimals, "LEFT", -MoveFPS_LABEL_GAP, 0);
 	options.decimalsValue = MoveFPS_MakeLabel(options, "1", "GameFontNormalLarge", "LEFT", options.decimals, "RIGHT", 6, 0);
 	options.decimals:SetScript("OnValueChanged", function(self, value)
-		value = math.floor(value + 0.5);
-		value = MoveFPS_FiniteOr(value, db and db.decimals or 1);
+		if MoveFPS_Finite(value) then
+			value = math.floor(value + 0.5);
+		else
+			value = db and db.decimals or 1;
+		end
 		if value < 0 then value = 0; elseif value > 2 then value = 2; end
 		if db and db.decimals ~= value then
 			db.decimals = value;
@@ -1252,6 +1266,8 @@ local function MoveFPS_BuildOptionsWindow()
 			return;
 		end
 		MoveFPS_ReleaseFocus();
+		MoveFPS_colorSession = MoveFPS_colorSession + 1;
+		local session = MoveFPS_colorSession;
 		local origHex = db.color;
 		local r, g, b = MoveFPS_HexToRGB(origHex);
 		ColorPickerFrame:SetupColorPickerAndShow({
@@ -1260,7 +1276,7 @@ local function MoveFPS_BuildOptionsWindow()
 			b = b,
 			hasOpacity = false,
 			swatchFunc = function()
-				if not db then
+				if not db or session ~= MoveFPS_colorSession then
 					return;
 				end
 				local r2, g2, b2 = ColorPickerFrame:GetColorRGB();
@@ -1271,7 +1287,7 @@ local function MoveFPS_BuildOptionsWindow()
 				end
 			end,
 			cancelFunc = function()
-				if not db then
+				if not db or session ~= MoveFPS_colorSession then
 					return;
 				end
 				db.color = origHex;
@@ -1331,7 +1347,7 @@ local function MoveFPS_BuildOptionsWindow()
 	options:SetScript("OnHide", function(self)
 		-- closing with an input box focused must hand the keyboard back
 		MoveFPS_ReleaseFocus();
-		-- hidden mid-move (Escape): finish the move so the spot is saved
+		-- hidden mid-move: finish the move so the spot is saved
 		if self.moving then
 			self:GetScript("OnMouseUp")(self, "LeftButton");
 		end
@@ -1433,22 +1449,28 @@ end
 -- button where it does not.
 local function MoveFPS_BuildPicker(spec)
 	local btn = CreateFrame("DropdownButton", nil, options, "WowStyle1DropdownTemplate");
-	MoveFPS_StyleDropdown(btn, spec.label, spec.rowTop, spec.labels);
-	btn:SetupMenu(function(_, rootDescription)
-		if not db then
-			return;
-		end
-		for i, text in ipairs(spec.labels) do
-			local val = spec.valueAt(i);
-			rootDescription:CreateRadio(text,
-				function(data)
-					return spec.get() == data;
-				end,
-				function(data)
-					spec.set(data);
-				end, val);
-		end
+	local ok, err = pcall(function()
+		btn:SetupMenu(function(_, rootDescription)
+			if not db then
+				return;
+			end
+			for i, text in ipairs(spec.labels) do
+				local val = spec.valueAt(i);
+				rootDescription:CreateRadio(text,
+					function(data)
+						return spec.get() == data;
+					end,
+					function(data)
+						spec.set(data);
+					end, val);
+			end
+		end);
 	end);
+	if not ok then
+		pcall(function() btn:Hide(); end);
+		error(err);
+	end
+	MoveFPS_StyleDropdown(btn, spec.label, spec.rowTop, spec.labels);
 	options[spec.key] = btn;
 	options[spec.labelKey] = btn.MoveFPS_label;
 end
@@ -1572,7 +1594,7 @@ local function MoveFPS_LoadState()
 		MoveFPS_label = FramerateFrame.Label;
 		MoveFPS_regions[1] = FramerateFrame;
 		MoveFPS_toggle = function() FramerateFrame:Toggle(); end;
-	elseif FramerateLabel and FramerateText then
+	elseif FramerateLabel and FramerateText and ToggleFramerate then
 		-- classic clients: two fontstrings on WorldFrame. Fontstrings have no
 		-- strata, and WorldFrame's own strata must stay untouched (it renders
 		-- the world), so a carrier frame -- still a child of the unscaled
@@ -1633,7 +1655,7 @@ local function MoveFPS_LoadState()
 	local sizeSource = MoveFPS_label or MoveFPS_text;
 	if sizeSource and sizeSource.GetFont then
 		local _, fontSize = sizeSource:GetFont();
-		if fontSize then
+		if MoveFPS_ValidSize(fontSize) then
 			gameDefaultSize = MoveFPS_Round1(fontSize); -- the size the game UI actually uses
 		end
 	end
@@ -1653,7 +1675,7 @@ local function MoveFPS_LoadState()
 	if MoveFPS_text then
 		local origSetFormattedText = MoveFPS_text.SetFormattedText;
 		MoveFPS_text.SetFormattedText = function(self, format, ...)
-			if db.decimals ~= 1 then
+			if db.decimals ~= 1 and type(format) == "string" then
 				format = string.gsub(format, "%%%.%df", "%%." .. db.decimals .. "f");
 			end
 			return origSetFormattedText(self, format, ...);
@@ -1749,6 +1771,7 @@ MoveFPS_EventFrame:SetScript("OnEvent", function(self, event, name)
 		-- a pre-SV slash may have published a fresh table that the client's
 		-- load then replaced: re-point to the live SavedVariables table when
 		-- the identity differs, so settings keep persisting
+		local resyncedSV = false;
 		if MoveFPS_stateLoaded and type(_G[ADDON_NAME]) == "table" and _G[ADDON_NAME] ~= db then
 			db = _G[ADDON_NAME];
 			MoveFPS_BackfillLegacy(db);
@@ -1757,9 +1780,29 @@ MoveFPS_EventFrame:SetScript("OnEvent", function(self, event, name)
 			if db.strata == nil then
 				db.strata = stockStrataIndex;
 			end
+			if db.remember and db.toggle then
+				if not MoveFPS_CounterShown() then
+					MoveFPS_SetCounterShownQuietly(true);
+					MoveFPS_ApplyLabel();
+				end
+				if options and options:IsShown() and not counterTouchedWhileOpen then
+					counterShownSnapshot = true;
+				end
+			end
+			if not db.placed then
+				MoveFPS_StopGuard();
+			end
+			resyncedSV = true;
 		end
 		if MoveFPS_LoadState() then
 			MoveFPS_EnsureInit();
+			if resyncedSV then
+				MoveFPS_Relayout();
+				if not db.placed then
+					MoveFPS_StoreGamePlacement();
+					MoveFPS_RefreshGamePlacement();
+				end
+			end
 		end
 	end
 end);
@@ -1782,6 +1825,7 @@ SlashCmdList.MOVEFPS = function(msg)
 		MoveFPS_ReleaseFocus();
 		MoveFPS_EndDrag();
 		MoveFPS_StopGuard();
+		MoveFPS_colorSession = MoveFPS_colorSession + 1;
 		local wasPlaced = db.placed;
 		for k in pairs(db) do db[k] = nil; end -- wipe in place: db aliases stay valid
 		MergeDefaults(db, defaults);
@@ -1799,6 +1843,10 @@ SlashCmdList.MOVEFPS = function(msg)
 		MoveFPS_ApplyLabel();
 		MoveFPS_Relayout(); -- size/label changes only lay out on the next OnUpdate
 		MoveFPS_StoreGamePlacement();
+		if options and options.moving then
+			options.moving = false;
+			options:StopMovingOrSizing();
+		end
 		MoveFPS_PlaceWindow();
 	elseif options then
 		MoveFPS_SetShown(options, not options:IsShown());

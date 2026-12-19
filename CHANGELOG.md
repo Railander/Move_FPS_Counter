@@ -1,5 +1,11 @@
 # Move FPS Counter Changelog
 
+## v2.4.1
+
+- Fixed: changing the text size while the counter is unmoved now immediately updates its displayed game position.
+- Fixed: hiding the move-mode overlay mid-drag cleanly detaches the drag, cancelling a color picker opened before `/movefps reset` no longer overwrites the default color, and `/movefps reset` stops any active configuration-window drag before re-centering.
+- Fixed: opening `/movefps` before saved settings finish loading now stays in sync with the loaded placement, visibility, and layout.
+
 ## v2.4.0
 
 - New: **Label** option to hide the `"FPS:"` prefix and show only the FPS number.
