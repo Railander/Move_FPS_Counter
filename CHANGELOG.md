@@ -1,6 +1,6 @@
 # Move FPS Counter Changelog
 
-## Unreleased
+## v2.4.2
 
 - Fixed: opening `/movefps` before saved settings finish loading now restores a saved hidden counter when the configuration window closes.
 
