@@ -1,5 +1,9 @@
 # Move FPS Counter Changelog
 
+## Unreleased
+
+- Fixed: opening `/movefps` before saved settings finish loading now restores a saved hidden counter when the configuration window closes.
+
 ## v2.4.1
 
 - Fixed: changing the text size while the counter is unmoved now immediately updates its displayed game position.
@@ -67,7 +71,7 @@
 - New: `/movefps` now opens a config window. A "move counter" button makes the counter drag-movable while it is on, with a translucent green grab square over the counter; the X/Y boxes show exact coordinates with two decimal places.
 - New: an anchor picker chooses which part of the counter stays put when its width fluctuates (single-digit FPS vs triple-digit with two decimals) — the center, any of the four sides or any corner.
 - New: text size is configurable with one decimal place and starts at the game's own counter size; the number of decimal places shown for the framerate (0, 1 or 2) is a small slider.
-- Rewritten from the ground up as a single implementation shared by every game version, so all features now work everywhere.
+- Unified all game versions into a single addon so every feature works everywhere.
 - Fixed: on Classic versions the counter no longer shows up at the center of the screen on login or reload; out of the box it now stays exactly where the game puts it, and once moved it stays put from the very first frame.
 - The counter now keeps its position on its own, including when the micro menu moves or other addons shuffle the UI.
 - Fixed: the remembered shown/hidden state now stays correct in every combination of toggling the counter, changing the remember option, and using the config window's preview.

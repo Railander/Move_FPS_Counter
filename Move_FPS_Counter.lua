@@ -1788,6 +1788,14 @@ MoveFPS_EventFrame:SetScript("OnEvent", function(self, event, name)
 				if options and options:IsShown() and not counterTouchedWhileOpen then
 					counterShownSnapshot = true;
 				end
+			elseif db.remember and not db.toggle then
+				if options and options:IsShown() then
+					if not counterTouchedWhileOpen then
+						counterShownSnapshot = false;
+					end
+				elseif MoveFPS_CounterShown() then
+					MoveFPS_SetCounterShownQuietly(false);
+				end
 			end
 			if not db.placed then
 				MoveFPS_StopGuard();
